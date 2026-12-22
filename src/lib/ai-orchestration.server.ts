@@ -29,7 +29,7 @@ export async function reserve<T>(
     operation,
     {
       provider: selection.provider,
-      model: selection.provider === "anthropic" ? selection.model : null,
+      model: selection.provider === "lovable" ? null : selection.model,
       input,
     },
     () =>
