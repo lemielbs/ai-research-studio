@@ -14,7 +14,7 @@ import {
   removeAnthropicKey,
   setContentProvider,
 } from "@/lib/ai.functions";
-import { claudeModels, type ClaudeModel, type ContentProvider } from "@/lib/ai-models";
+import { claudeModels, openAIModels, type ClaudeModel, type OpenAIModel, type ContentProvider } from "@/lib/ai-models";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({ meta: [{ title: "Settings - Synthforge" }] }),
@@ -36,7 +36,7 @@ function Settings() {
   const [editingKey, setEditingKey] = useState<"openai" | "anthropic">();
   const [openAIKey, setOpenAIKey] = useState("");
   const [claudeKey, setClaudeKey] = useState("");
-  const [choice, setChoice] = useState<{ preference: ContentProvider; claudeModel: ClaudeModel }>();
+  const [choice, setChoice] = useState<{ preference: ContentProvider; claudeModel: ClaudeModel; openAIModel: OpenAIModel }>();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -223,7 +223,7 @@ function Settings() {
               event.preventDefault();
               void run(async () => {
                 await saveProvider({
-                  data: { preference: options.preference, claudeModel: options.claudeModel },
+                  data: { preference: options.preference, claudeModel: options.claudeModel, openAIModel: options.openAIModel },
                 });
               }, "Content provider saved.");
             }}
@@ -239,13 +239,13 @@ function Settings() {
               disabled={busy}
               onChange={(event) =>
                 setChoice({
+                  ...options,
                   preference: event.target.value as ContentProvider,
-                  claudeModel: options.claudeModel,
                 })
               }
             >
               <option value="automatic">Automatic (prefer Claude when connected)</option>
-              <option value="openai">OpenAI</option>
+              <option value="openai" disabled={!data.hasOpenAI}>OpenAI</option>
               <option value="anthropic" disabled={!data.hasClaude}>
                 Anthropic Claude
               </option>
@@ -262,7 +262,7 @@ function Settings() {
                   disabled={busy}
                   onChange={(event) =>
                     setChoice({
-                      preference: options.preference,
+                      ...options,
                       claudeModel: event.target.value as ClaudeModel,
                     })
                   }
@@ -273,6 +273,30 @@ function Settings() {
                     </option>
                   ))}
                 </select>
+              </>
+            )}
+            {options.preference !== "anthropic" && (
+              <>
+                <label htmlFor="openai-model" className="block text-sm">
+                  OpenAI writing model
+                </label>
+                <select
+                  id="openai-model"
+                  className={selectClass}
+                  value={options.openAIModel}
+                  disabled={busy || !data.hasOpenAI}
+                  onChange={(event) =>
+                    setChoice({ ...options, openAIModel: event.target.value as OpenAIModel })
+                  }
+                >
+                  {openAIModels.map((model) => (
+                    <option key={model.id} value={model.id}>{model.name}</option>
+                  ))}
+                </select>
+                <p className="text-sm text-muted-foreground">
+                  GPT-6 Luna is the low-cost default. Other models can use more API credit.
+                  This setting applies to OpenAI text generation, not dedicated image generation or web research.
+                </p>
               </>
             )}
             {!data.hasOpenAI && data.hasClaude && (
@@ -291,7 +315,7 @@ function Settings() {
               After a failure, retry the same action or choose another provider here before
               retrying.
             </p>
-            <Button disabled={busy || (options.preference === "anthropic" && !data.hasClaude)}>
+            <Button disabled={busy || (options.preference === "anthropic" && !data.hasClaude) || (options.preference === "openai" && !data.hasOpenAI)}>
               Save content provider
             </Button>
           </form>
