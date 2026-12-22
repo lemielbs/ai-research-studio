@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { claudeModelSchema, contentProviderSchema, defaultClaudeModel } from "./ai-models";
+import { claudeModelSchema, contentProviderSchema, defaultClaudeModel, openAIModelSchema, defaultOpenAIModel } from "./ai-models";
 
 export const OWNER_EMAIL = "reyeslanzjomaribs@gmail.com";
 export type Account = { userId: string; claims?: { email?: unknown } };
@@ -34,7 +34,7 @@ export async function readCredentials(account: Account) {
     db.from("user_ai_keys").select("openai_key").eq("user_id", account.userId).maybeSingle(),
     db
       .from("user_ai_provider_settings")
-      .select("anthropic_key,content_provider,claude_model")
+      .select("anthropic_key,content_provider,claude_model,openai_model")
       .eq("user_id", account.userId)
       .maybeSingle(),
   ]);
@@ -49,6 +49,7 @@ export async function readCredentials(account: Account) {
     anthropicKey: (settings.data?.["anthropic_key"] as string | null | undefined) ?? undefined,
     preference:
       contentProviderSchema.safeParse(settings.data?.["content_provider"]).data ?? "automatic",
+    openAIModel: openAIModelSchema.safeParse(settings.data?.["openai_model"]).data ?? defaultOpenAIModel,
     claudeModel:
       claudeModelSchema.safeParse(settings.data?.["claude_model"]).data ?? defaultClaudeModel,
   };
@@ -68,6 +69,7 @@ export async function updateProviderSettings(
     anthropic_key?: string | null;
     content_provider?: string;
     claude_model?: string;
+    openai_model?: string;
   },
 ) {
   const { error } = await credentialsDb()

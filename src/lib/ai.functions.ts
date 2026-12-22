@@ -9,7 +9,7 @@ import { LESSON_SECTIONS, MINI_COURSE, splitLesson } from "./mini-course";
 import { COVER_LAYOUTS, COVER_TEMPLATE_IDS, PDF_FONT_PAIRINGS, getTheme, THEMES, type RGB } from "./themes";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
-import { claudeModelSchema, contentProviderSchema } from "./ai-models";
+import { claudeModelSchema, contentProviderSchema, openAIModelSchema } from "./ai-models";
 
 type Orchestration = typeof import("./ai-orchestration.server");
 const ask: Orchestration["ask"] = async (...args) => (await import("./ai-orchestration.server")).ask(...args);
@@ -971,7 +971,7 @@ export const getAiStatus = createServerFn({ method: "POST" })
     const keys = await readCredentials(context);
     return {
       owner: keys.owner, hasKey: keys.hasSavedOpenAI, hasOpenAI: Boolean(keys.openaiKey),
-      hasClaude: Boolean(keys.anthropicKey), preference: keys.preference, claudeModel: keys.claudeModel,
+      hasClaude: Boolean(keys.anthropicKey), preference: keys.preference, claudeModel: keys.claudeModel, openAIModel: keys.openAIModel,
     };
   });
 
@@ -1018,7 +1018,7 @@ export const removeAnthropicKey = createServerFn({ method: "POST" })
 
 export const setContentProvider = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d) => z.object({ preference: contentProviderSchema, claudeModel: claudeModelSchema }).parse(d))
+  .inputValidator((d) => z.object({ preference: contentProviderSchema, claudeModel: claudeModelSchema, openAIModel: openAIModelSchema.optional() }).parse(d))
   .handler(async ({ data, context }) => {
     const { readCredentials, updateProviderSettings } = await import("./ai-credentials.server");
     const settings = await readCredentials(context);
@@ -1028,7 +1028,17 @@ export const setContentProvider = createServerFn({ method: "POST" })
       const { validateClaudeKey } = await import("./ai-provider.server");
       await validateClaudeKey(settings.anthropicKey, data.claudeModel);
     }
-    await updateProviderSettings(context.userId, { content_provider: data.preference, claude_model: data.claudeModel });
+    const openAIModel = data.openAIModel ?? settings.openAIModel;
+    if (data.preference === "openai" && !settings.openaiKey)
+      throw new Error("Connect an OpenAI API key before choosing OpenAI.");
+    if (settings.openaiKey && (data.preference === "openai" || openAIModel !== settings.openAIModel ||
+      (data.preference === "automatic" && !settings.anthropicKey))) {
+      const { validateOpenAIModel } = await import("./ai-provider.server");
+      await validateOpenAIModel(settings.openaiKey, openAIModel);
+    }
+    await updateProviderSettings(context.userId, {
+      content_provider: data.preference, claude_model: data.claudeModel, openai_model: openAIModel,
+    });
     return { ok: true };
   });
 

@@ -4,6 +4,12 @@ The default setting is Automatic. An account with just an OpenAI key uses OpenAI
 
 Existing manuscripts stay in Markdown, with the same headings, table normalization, workbook fields and mini-course sections used by the editor and PDF renderer. Durable chapter IDs and chapter order remain the reference for picture placement. Page numbers are assigned by the PDF layout. Visual prompts use manuscript excerpts and existing style settings. They do not write back to the manuscript.
 
+OpenAI writing models are selectable in Settings, with GPT-6 Luna as the economical default.
+OpenAI model access is checked with a read-only model lookup; generation errors do not
+silently switch writing models. Dedicated image and web-research models are unchanged.
+Existing accounts must apply `openai-model-migration.sql` before deploying the updated server.
+The migration preserves keys and the selected content provider and does not change Claude models.
+
 ## Deployment
 
 1. Deploy to a staging Supabase project and Netlify preview first. Set the existing Supabase URL and publishable key variables, plus `SUPABASE_SERVICE_ROLE_KEY` in Netlify's server environment. Use the staging project's service-role or secret key. Never prefix it with `VITE_` or expose it to the browser.

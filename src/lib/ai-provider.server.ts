@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { generateChatCompletion, generateImage, editImage } from "@lovable.dev/ai-gateway";
-import type { ClaudeModel, ContentProvider } from "./ai-models";
+import { defaultOpenAIModel, type ClaudeModel, type ContentProvider, type OpenAIModel } from "./ai-models";
 
 const version = "2026-10-21";
 const openAIImageModels = [
@@ -12,13 +12,14 @@ const openAIImageModels = [
 type Keys = {
   preference: ContentProvider;
   claudeModel: ClaudeModel;
+  openAIModel?: OpenAIModel;
   anthropicKey?: string | undefined;
   openaiKey?: string | undefined;
   owner: boolean;
 };
 type Selection =
   | { provider: "anthropic"; key: string; model: ClaudeModel }
-  | { provider: "openai"; key: string }
+  | { provider: "openai"; key: string; model?: OpenAIModel }
   | { provider: "lovable" };
 
 export function selectProvider(keys: Keys, purpose: "content" | "visual"): Selection {
@@ -30,7 +31,7 @@ export function selectProvider(keys: Keys, purpose: "content" | "visual"): Selec
       throw new Error("Connect an Anthropic API key or select OpenAI in Settings.");
     return { provider: "anthropic", key: keys.anthropicKey, model: keys.claudeModel };
   }
-  if (keys.openaiKey) return { provider: "openai", key: keys.openaiKey };
+  if (keys.openaiKey) return { provider: "openai", key: keys.openaiKey, model: keys.openAIModel ?? defaultOpenAIModel };
   if (keys.owner && !usesClaude && keys.preference !== "openai") return { provider: "lovable" };
   throw new Error(
     purpose === "visual"
@@ -126,6 +127,12 @@ export async function validateClaudeKey(key: string, model: ClaudeModel, signal?
     throw new ProviderError("Anthropic did not confirm access to this model.");
 }
 
+export async function validateOpenAIModel(key: string, model: OpenAIModel, signal?: AbortSignal) {
+  const response = await openAIRequest(`models/${model}`, key, undefined, signal);
+  if (response?.id !== model)
+    throw new ProviderError("OpenAI did not confirm access to this model.", "model");
+}
+
 const claudeMessage = z.object({
   stop_reason: z.enum(["end_turn", "stop_sequence"]),
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
@@ -198,7 +205,13 @@ export async function generateText(
     raw = await openAIRequest(
       "chat/completions",
       selection.key,
-      { model: "gpt-4o-mini", messages, ...format },
+      {
+        model: selection.model ?? defaultOpenAIModel,
+        messages,
+        ...format,
+        // Avoid excessive reasoning-token cost for ordinary writing.
+        ...((selection.model ?? defaultOpenAIModel) === "gpt-4o-mini" ? {} : { reasoning_effort: "low", max_completion_tokens: 8192 }),
+      },
       signal,
     );
   }

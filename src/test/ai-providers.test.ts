@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { claudeModels, defaultClaudeModel } from "@/lib/ai-models";
+import { claudeModels, defaultClaudeModel, defaultOpenAIModel, openAIModels, openAIModelSchema } from "@/lib/ai-models";
 import {
   createImage,
   generateText,
   selectProvider,
   validateClaudeKey,
+  validateOpenAIModel,
 } from "@/lib/ai-provider.server";
 
 const defaults = {
@@ -20,7 +21,9 @@ afterEach(() => vi.unstubAllGlobals());
 describe("AI provider routing", () => {
   it("uses OpenAI for writing and visuals with only an OpenAI key", () => {
     const keys = { ...defaults, openaiKey: "openai" };
-    expect(selectProvider(keys, "content").provider).toBe("openai");
+    expect(selectProvider(keys, "content")).toEqual({
+      provider: "openai", key: "openai", model: defaultOpenAIModel,
+    });
     expect(selectProvider(keys, "visual").provider).toBe("openai");
   });
 
@@ -80,6 +83,34 @@ describe("AI provider routing", () => {
     },
   );
 
+  it.each(openAIModels)("validates and routes selected OpenAI model $id", async ({ id }) => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id }))
+      .mockResolvedValueOnce(Response.json({
+        choices: [{ finish_reason: "stop", message: { content: '{"chapters":[]}' } }],
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    await validateOpenAIModel("secret", id);
+    const selection = selectProvider({ ...defaults, preference: "openai", openaiKey: "secret", openAIModel: id }, "content");
+    expect(await generateText(selection, { ...request, json: true })).toBe('{"chapters":[]}');
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/models/" + id);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("GET");
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(body).toMatchObject({ model: id, response_format: { type: "json_object" } });
+    expect(body.reasoning_effort).toBe(id === "gpt-4o-mini" ? undefined : "low");
+    expect(body.max_completion_tokens).toBe(id === "gpt-4o-mini" ? undefined : 8192);
+  });
+
+  it("rejects unknown model IDs and does not retry a failed writing model", async () => {
+    expect(openAIModelSchema.safeParse("arbitrary-model").success).toBe(false);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({ error: { code: "model_not_found" } }, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(generateText({ provider: "openai", key: "secret", model: "gpt-6-luna" }, request)).rejects.toThrow(/selected model/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("retains OpenAI chat completion and vision endpoints", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -97,6 +128,7 @@ describe("AI provider routing", () => {
     ).toMatchObject({
       data: [{ b64_json: "cG5n" }],
     });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).model).toBe("gpt-6-luna");
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "https://api.openai.com/v1/chat/completions",
       "https://api.openai.com/v1/images/generations",
