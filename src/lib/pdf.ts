@@ -426,7 +426,9 @@ export async function buildPdf(
     Math.round(t.bg[1] + (color[1] - t.bg[1]) * strength),
     Math.round(t.bg[2] + (color[2] - t.bg[2]) * strength),
   ];
-  const rule = tint(t.ink, 0.25);
+  // Static borders remain legible on a blank grayscale print even when
+  // a viewer does not display its interactive form highlighting.
+  const rule = tint(t.ink, 0.42);
   const workbook = p.productType === "workbook";
   const course = p.productType === MINI_COURSE;
   const lessons = course ? chapters.map(({ content }) => splitLesson(content)) : [];
@@ -451,6 +453,7 @@ export async function buildPdf(
     }
   };
   let fieldNumber = 0;
+  let formResourcesInstalled = false;
   const fieldName = (label: string) => {
     const readableLabel = label.replace(/[^a-z\d -]/gi, " ").replace(/\s+/g, " ").trim().slice(0, 100);
     return "Response " + (++fieldNumber) + (readableLabel ? " - " + readableLabel : "");
@@ -464,11 +467,37 @@ export async function buildPdf(
     response.y = top;
     response.width = width;
     response.height = height;
-    response.fontSize = fontSize;
+    response.fontSize = response.maxFontSize = fontSize;
+    response.fontName = "helvetica";
+    response.textAlign = "left";
     response.multiline = multiline;
     response.doNotScroll = true;
     response.showWhenPrinted = true;
     doc.addField(response);
+    // jsPDF 4.2.1 omits /DA on AcroFormTextField even when fontSize is set.
+    // Give the PDF reader a real default appearance and a standard font
+    // resource; otherwise it may auto-size short entries to the entire box.
+    // Scope this workaround to the generated document/field, not prototypes.
+    type Entry = { key: string; value: string };
+    type PdfDictionary = { getKeyValueListForStream: () => Entry[] };
+    const field = response as unknown as PdfDictionary;
+    const root = (doc.internal as unknown as { acroformPlugin?: { acroFormDictionaryRoot?: PdfDictionary } }).acroformPlugin?.acroFormDictionaryRoot;
+    if (root && !formResourcesInstalled) {
+      const serializeRoot = root.getKeyValueListForStream.bind(root);
+      root.getKeyValueListForStream = () => {
+        const entries = serializeRoot();
+        if (!entries.some(({ key }) => key === "DR")) entries.push({ key: "DR", value: "<< /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>" });
+        if (!entries.some(({ key }) => key === "DA")) entries.push({ key: "DA", value: "(/Helv 11 Tf 0 g)" });
+        return entries;
+      };
+      formResourcesInstalled = true;
+    }
+    const serializeField = field.getKeyValueListForStream.bind(field);
+    field.getKeyValueListForStream = () => {
+      const entries = serializeField();
+      if (!entries.some(({ key }) => key === "DA")) entries.push({ key: "DA", value: `(/Helv ${fontSize} Tf 0 g)` });
+      return entries;
+    };
   };
   let y = M;
   let worksheet = "";
@@ -486,7 +515,7 @@ export async function buildPdf(
   };
   const ensure = (height: number) => { if (y + height > contentBottom) breakPage(); };
   const tableLeading = 14;
-  const tableRowHeight = (lines: number, writable = false) => Math.max(lines * tableLeading + 14, writable ? 38 : 0);
+  const tableRowHeight = (lines: number, writable = false) => Math.max(lines * tableLeading + 14, writable ? 44 : 0);
   const measureTable = (table: NonNullable<ReturnType<typeof readMarkdownTable>>) => {
     const width = innerWidth / table.headers.length;
     const padding = Math.min(8, width / 6);
@@ -591,28 +620,53 @@ export async function buildPdf(
     check?.chapter(i);
     worksheet = "";
     const image = await readChapterImage(c.image_url);
-    const padding = 15;
-    const artHeight = 128;
-    const sideImageWidth = 192;
+    const padding = 16;
     doc.setFont(t.heading, "bold");
-    let titleSize = 26;
+    let titleSize = 24;
     doc.setFontSize(titleSize);
     const titleText = chapterTitle(c.title);
-    const sideTitleWidth = innerWidth - padding * 3 - sideImageWidth;
-    const sideTitleLines: string[] = doc.splitTextToSize(titleText, sideTitleWidth);
-    // Use the compact original side-by-side composition only for short titles.
-    // Longer titles get the complete width, avoiding narrow, awkward wraps.
-    const sideBySide = Boolean(image && sideTitleLines.length <= 2);
-    const titleWidth = sideBySide ? sideTitleWidth : innerWidth - padding * 2;
-    let titleLines: string[] = doc.splitTextToSize(titleText, titleWidth);
+    const titleWidth = innerWidth - padding * 2;
+    const wrapChapterTitle = () => {
+      const lines: string[] = doc.splitTextToSize(titleText, titleWidth);
+      // Balance the last two lines, especially when a long title ends in
+      // one isolated word. Never truncate or shrink text merely to fill width.
+      if (lines.length > 1) {
+        const words = (lines.at(-2)! + " " + lines.at(-1)!).split(/\s+/);
+        let best: { left: string; right: string; cost: number } | undefined;
+        for (let split = 1; split < words.length; split++) {
+          const left = words.slice(0, split).join(" "), right = words.slice(split).join(" ");
+          const a = doc.getTextWidth(left), b = doc.getTextWidth(right);
+          if (Math.max(a, b) > titleWidth) continue;
+          const cost = Math.abs(a - b) + (/\b(?:and|or|of|a|an|the|to|for|with|in)$/i.test(left) ? titleWidth * .35 : 0);
+          if (!best || cost < best.cost) best = { left, right, cost };
+        }
+        if (best) lines.splice(-2, 2, best.left, best.right);
+      }
+      // Avoid a conjunction or preposition stranded at the end of a line.
+      for (let n = 0; n + 1 < lines.length; n++) {
+        const current = lines[n]!;
+        const match = current.match(/^(.*)\s+(and|or|of|a|an|the|to|for|with|in)$/i);
+        if (match && doc.getTextWidth(match[2] + " " + lines[n + 1]) <= titleWidth) {
+          lines[n] = match[1]!;
+          lines[n + 1] = match[2] + " " + lines[n + 1];
+        }
+      }
+      return lines;
+    };
+    let titleLines = wrapChapterTitle();
     while (titleLines.length > 3 && titleSize > 20) {
       doc.setFontSize(--titleSize);
-      titleLines = doc.splitTextToSize(chapterTitle(c.title), titleWidth);
+      titleLines = wrapChapterTitle();
     }
-    const titleLeading = titleSize * 1.16;
-    const textHeight = 42 + titleLines.length * titleLeading + padding;
-    const headerHeight = sideBySide ? Math.max(textHeight, artHeight + padding * 2)
-      : textHeight + (image ? artHeight + padding : 0);
+    const titleLeading = titleSize * 1.15;
+    // The colored panel hugs the title; the image sits below on white.
+    const headerHeight = 44 + (titleLines.length - 1) * titleLeading + padding;
+    const artWidth = Math.min(innerWidth, 150 * 72 / 25.4);
+    const artMaxHeight = (workbook ? 83 : 90) * 72 / 25.4;
+    const artGap = 16;
+    const bodyGap = 21;
+    const artHeight = image ? Math.min(artMaxHeight, artWidth * image.height / image.width,
+      contentBottom - M - headerHeight - artGap - bodyGap - 54) : 0;
     // Chapters always start on a clean page, with no stale worksheet label.
     breakPage();
     const chapterPage = doc.getNumberOfPages();
@@ -633,21 +687,24 @@ export async function buildPdf(
     fill(panel); doc.roundedRect(M, y, innerWidth, headerHeight, 5, 5, "F");
     fill(t.accent); doc.rect(M, y, 4, headerHeight, "F");
     ink(t.ink); doc.setFont(t.body, "bold"); doc.setFontSize(9);
-    drawText((course ? "LESSON " : "CHAPTER ") + (i + 1), M + 15, y + 20);
+    drawText((course ? "LESSON " : "CHAPTER ") + (i + 1), M + 15, y + 17);
     doc.setFont(t.heading, "bold"); doc.setFontSize(titleSize);
-    drawText(titleLines, M + padding, y + 42, { lineHeightFactor: titleLeading / titleSize });
-    if (image) {
-      const frame: CoverRect = sideBySide
-        ? [W - M - padding - sideImageWidth, y + (headerHeight - artHeight) / 2, sideImageWidth, artHeight]
-        : [M + padding, y + textHeight, innerWidth - padding * 2, artHeight];
+    drawText(titleLines, M + padding, y + 44, { lineHeightFactor: titleLeading / titleSize });
+    y += headerHeight;
+    if (image && artHeight > 0) {
+      const frame: CoverRect = [(W - artWidth) / 2, y + artGap, artWidth, artHeight];
       try {
         doc.addImage(image.src, "JPEG", ...artworkBounds(frame, image.width, image.height, "contain"), undefined, "MEDIUM");
         check?.mark(doc);
+        y += artGap + artHeight + bodyGap;
       } catch {
         check?.issue(chapterPage, "The saved chapter image could not be rendered.");
+        y += bodyGap;
       }
+      if (image.width / image.height < 1) check?.issue(chapterPage, "Portrait chapter artwork may look narrow; inspect the opener or use landscape art.");
+    } else {
+      y += bodyGap;
     }
-    y += headerHeight + 15;
     const source = normalizeWorksheetLines(normalizeMarkdownTables(lessons[i]?.body ?? c.content).trim().split("\n"));
     const opening = source[0]?.trim().match(/^#{1,3}\s+(.+)$/)?.[1]?.trim().toLowerCase();
     const title = chapterTitle(c.title).toLowerCase();
@@ -783,7 +840,7 @@ export async function buildPdf(
             openingHeight += table.height <= room ? table.height : table.startHeight;
             break;
           }
-          if (/^>\s*Field:/i.test(line)) { openingHeight += 108; break; }
+          if (/^>\s*Field:/i.test(line)) { openingHeight += 124; break; }
           if (/^#{1,3}\s+Worksheet:/i.test(line) || openingHeight > 210) break;
           doc.setFont(t.body, "normal"); doc.setFontSize(12);
           openingHeight += line ? doc.splitTextToSize(line, innerWidth - 28).length * 19 + (/^>/.test(line) ? 28 : 7) : 5;
@@ -931,21 +988,17 @@ export async function buildPdf(
         doc.setFont(t.body, "normal"); doc.setFontSize(11);
         const lines = doc.splitTextToSize(label, innerWidth);
         const longAnswer = Boolean(worksheet && (/\?$/.test(label) || /^(?:describe|explain|reflect|summarize|list|why|how|what|write)\b/i.test(label) || label.length > 42));
-        const responseHeight = longAnswer ? 60 : 32;
-        const fieldGap = worksheet ? 8 : 12;
+        const responseHeight = longAnswer ? 72 : 30;
+        const fieldGap = worksheet ? 13 : 16;
         ensure(lines.length * 16 + responseHeight + fieldGap - 6);
         ink(t.ink);
         drawText(lines, M, y, { lineHeightFactor: 16 / 11 });
         y += lines.length * 16 - 6;
         doc.setDrawColor(...rule); doc.setLineWidth(0.5);
         doc.rect(M, y, innerWidth, responseHeight, "S");
-        if (longAnswer) {
-          const lineGap = 20;
-          for (let lineY = y + lineGap; lineY < y + responseHeight - 5; lineY += lineGap) {
-            doc.line(M + 4, lineY, W - M - 4, lineY);
-          }
-        }
-        addTextField(label, [M, y, innerWidth, responseHeight], 11, longAnswer);
+        // Keep the blank answer box useful for handwriting without forcing
+        // typed multi-line text onto static rules that viewers cannot align.
+        addTextField(label, [M + 3, y + 3, innerWidth - 6, responseHeight - 6], 11, longAnswer);
         y += responseHeight + fieldGap;
         continue;
       }
@@ -1046,12 +1099,18 @@ export async function buildPdf(
         }
         y += headingGap;
       }
+      // Keep list-introducing sentences/labels with the first following item.
+      // This prevents a page ending on "Reflect on these prompts:" alone.
+      if (!bold && /:\s*$/.test(text)) {
+        const next = source.slice(index + 1).find((line) => line.trim())?.trim();
+        if (next && /^(?:[-*+]\s|\d+\.\s)/.test(next)) ensure(lines.length * lineHeight + 28);
+      }
       // Keep at least two lines of a split body paragraph on either page.
       // Oversized paragraphs still flow rather than silently losing text.
       let lineIndex = 0;
       while (lineIndex < lines.length) {
         const remaining = lines.length - lineIndex;
-        ensure(Math.min(remaining, bold ? 1 : 2) * lineHeight);
+        ensure(Math.min(remaining, bold ? 1 : remaining <= 3 ? remaining : 2) * lineHeight);
         const available = Math.max(1, Math.floor((contentBottom - y) / lineHeight));
         let take = Math.min(remaining, available);
         if (!bold && remaining - take === 1 && take > 2) take--;
