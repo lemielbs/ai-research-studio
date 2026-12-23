@@ -9,7 +9,7 @@ import { LESSON_SECTIONS, MINI_COURSE, splitLesson } from "./mini-course";
 import { COVER_LAYOUTS, COVER_TEMPLATE_IDS, PDF_FONT_PAIRINGS, getTheme, THEMES, type RGB } from "./themes";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
-import { claudeModelSchema, contentProviderSchema, openAIModelSchema } from "./ai-models";
+import { claudeModelSchema, contentProviderSchema, defaultOpenAIModel, openAIModelSchema } from "./ai-models";
 
 type Orchestration = typeof import("./ai-orchestration.server");
 const ask: Orchestration["ask"] = async (...args) => (await import("./ai-orchestration.server")).ask(...args);
@@ -288,7 +288,7 @@ export const researchProduct = createServerFn({ method: "POST" })
       const account = await provider(context);
       if (!account.key) return null;
       const response = await openai(account.key, "responses", {
-        model: "gpt-5-mini",
+        model: defaultOpenAIModel,
         store: false,
         tools: [{ type: "web_search", search_context_size: "medium", ...(data.marketCountry ? {
           user_location: { type: "approximate", country: data.marketCountry },
@@ -301,7 +301,7 @@ export const researchProduct = createServerFn({ method: "POST" })
           + (data.marketCountry ? " Search with locally used terms. Prefer in-country buyer discussions and relevant official or primary sources. If local evidence is thin, say so without substituting another market." : ""),
         input: JSON.stringify(data),
       });
-      if (!Array.isArray(response.output)) return null;
+      if (!Array.isArray(response.output) || response.status === "incomplete") return null;
       const messages = response.output.flatMap((item: { type: string; content?: unknown[] }) =>
         item.type === "message" && Array.isArray(item.content) ? item.content : []);
       const sources = new Map<string, z.infer<typeof researchSource>>();
@@ -326,13 +326,16 @@ export const researchProduct = createServerFn({ method: "POST" })
         }
         narrative += "\n" + section;
       }
-      const sections = narrative.match(/^\s*DEMAND\s*\n([\s\S]*?)^\s*FACTS\s*\n([\s\S]*)$/im);
+      const sections = narrative.match(/^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?DEMAND(?:\*\*)?:?[ \t]*\r?\n([\s\S]*?)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*)?FACTS(?:\*\*)?:?[ \t]*\r?\n([\s\S]*)$/im);
       if (!sections || !sources.size) return null;
       const demand = sections[1]!.trim().slice(0, 1100);
       const facts = sections[2]!.trim().slice(0, 1600);
       if (!demand || !facts) return null;
       return { demand, facts, sources: [...sources.values()] };
-    } catch {
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : null;
+      const reason = code === "model" ? "model unavailable" : code === "uncertain" ? "request unconfirmed" : "request rejected or invalid response";
+      console.warn("[SynthForge market research]", reason);
       return null;
     }
   });
@@ -627,7 +630,7 @@ async function checkClaimSources(context: import("./ai-credentials.server").Acco
     const account = await provider(context);
     if (!account.key) return unavailable();
     const response = await openai(account.key, "responses", {
-      model: "gpt-5-mini",
+      model: defaultOpenAIModel,
       store: false,
       tools: [{ type: "web_search", search_context_size: "medium" }],
       tool_choice: { type: "web_search" },
@@ -1084,7 +1087,7 @@ export const discoverCreators = createServerFn({ method: "POST" })
     if (!account.key) throw new Error("Add an OpenAI API key in Settings to search for creators.");
     const domains = data.platform === "both" ? ["instagram.com", "tiktok.com"] : [data.platform + ".com"];
     const response = await openai(account.key, "responses", {
-      model: "gpt-5-mini", store: false,
+      model: defaultOpenAIModel, store: false,
       tools: [{ type: "web_search" }],
       include: ["web_search_call.action.sources"],
       tool_choice: { type: "web_search" },
