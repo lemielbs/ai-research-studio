@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateOutline, planImages, writeChapter, generateCover } from "@/lib/ai.functions";
+import { generateOutline, planImages, writeChapter, generateCover, researchProduct } from "@/lib/ai.functions";
 import { checkPdf } from "@/lib/pdf";
 import { mdToHtml } from "@/lib/markdown";
 
@@ -181,5 +181,71 @@ describe("Manuscript integration", () => {
     expect(String(fetchMock.mock.calls[2]?.[1]?.body)).toContain(
       "paper calendar beside a lunch bag",
     );
+  });
+});
+
+
+describe("Cited web market research", () => {
+  it.each([["PH", "## DEMAND", "**FACTS**"], [undefined, "DEMAND", "FACTS"]])(
+    "uses the current economical web-search model for market %s",
+    async (marketCountry, demandHeading, factsHeading) => {
+      const narrative = demandHeading + "\nBuyer evidence.\n" + factsHeading + "\nOfficial guidance.";
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          status: "completed",
+          output: [{ type: "web_search_call" }, { type: "message", content: [{
+            type: "output_text", text: narrative,
+            annotations: [
+              { type: "url_citation", title: "Buyer evidence", url: "https://example.com/buyers", start_index: 0, end_index: narrative.indexOf("Buyer evidence.") + "Buyer evidence.".length },
+              { type: "url_citation", title: "Official guidance", url: "https://example.org/guide", start_index: 0, end_index: narrative.length },
+            ],
+          }] }],
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await researchProduct({ data: { topic: "COD payout tracker", audience: "", marketCountry } });
+      expect(result).toEqual({
+        demand: "Buyer evidence. [1]", facts: "Official guidance. [2]",
+        sources: [
+          { title: "Buyer evidence", url: "https://example.com/buyers" },
+          { title: "Official guidance", url: "https://example.org/guide" },
+        ],
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/responses");
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+      expect(body).toMatchObject({
+        model: "gpt-6-luna", store: false, max_tool_calls: 3, max_output_tokens: 2600,
+        tools: [{ type: "web_search", search_context_size: "medium" }],
+        tool_choice: { type: "web_search" },
+      });
+      if (marketCountry) expect(body.tools[0].user_location).toEqual({ type: "approximate", country: marketCountry });
+      else expect(body.tools[0]).not.toHaveProperty("user_location");
+    },
+  );
+
+  it("does not silently retry a rejected research request or invent sources", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({ error: { code: "model_not_found" } }, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await researchProduct({ data: { topic: "Small business", audience: "", marketCountry: "PH" } })).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith("[SynthForge market research]", "model unavailable");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("rejects incomplete or uncited responses", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ status: "incomplete", output: [] }))
+      .mockResolvedValueOnce(Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "DEMAND\nSome interest.\nFACTS\nNo source." }] }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const data = { topic: "Market research", audience: "", marketCountry: "US" };
+    expect(await researchProduct({ data })).toBeNull();
+    expect(await researchProduct({ data })).toBeNull();
   });
 });
