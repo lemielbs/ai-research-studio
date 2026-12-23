@@ -117,10 +117,8 @@ function NewProduct() {
   } }).catch(() => null);
 
   const getIdeas = () => run("ideas", async () => {
-    const research = marketCountry
-      ? await researchMarket(`Digital product ideas for ${pillar || "health, wealth, relationships and practical hobbies"}${topic.trim() ? ": " + topic.trim() : ""}`)
-      : null;
-    if (marketCountry && !research) toast.info("Local web research was unavailable. These ideas are starting points to validate.");
+    const research = await researchMarket(`Digital product ideas for ${pillar || "health, wealth, relationships and practical hobbies"}${topic.trim() ? ": " + topic.trim() : ""}`);
+    if (!research) toast.info("Web research was unavailable. These ideas are starting points to validate.");
     const r = await topicsFn({ data: { pillar, hint: topic, marketCountry, demandResearch: research?.demand } });
     setIdeas(r.ideas);
   });
@@ -185,8 +183,8 @@ function NewProduct() {
   };
 
   const getAngles = () => run("angles", async () => {
-    const research = marketCountry ? await researchMarket(topic.trim()) : null;
-    if (marketCountry && !research) toast.info("Local web research was unavailable. These ideas are starting points to validate.");
+    const research = await researchMarket(topic.trim());
+    if (!research) toast.info("Web research was unavailable. These ideas are starting points to validate.");
     setAngles(await loadAngles(research));
     setAngleResearch(research);
     setStep(2);
@@ -202,7 +200,7 @@ function NewProduct() {
 
   const autoCreate = () => run("automatic", async () => {
     const research = await researchMarket(topic.trim());
-    if (marketCountry && !research) toast.info("Local web research was unavailable. Review local facts before publishing.");
+    if (!research) toast.info("Web research was unavailable. Verify factual claims before publishing.");
     const ideas = await loadAngles(research);
     const angle = bestAngle(ideas);
     if (!angle) throw new Error("No product idea was available.");
