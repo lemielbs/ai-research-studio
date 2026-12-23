@@ -74,3 +74,33 @@ describe("editorial PDF layout", () => {
     expect(issues.filter(({message}) => /edge|blank|outside the page/.test(message))).toEqual([]);
   });
 });
+
+describe("dual-use workbook answer fields", () => {
+  it("writes fixed readable text appearances with printable, independent widgets", async () => {
+    const { doc, issues } = await checkPdf(book, chapters);
+    const pdf = doc.output();
+    expect(pdf).toContain("/DA (/Helv 11 Tf 0 g)");
+    expect(pdf).toContain("/DA (/Helv 10 Tf 0 g)");
+    expect(pdf).toContain("/DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>");
+    const widgets = pdf.split(/\nendobj\s*\n/).filter((object) => object.includes("/Subtype /Widget"));
+    expect(widgets).toHaveLength(6);
+    expect(widgets.every((object) => /\/F 4(?:\s|$)/.test(object))).toBe(true);
+    const names = widgets.map((object) => object.match(/\/T \(([^)]*)\)/)?.[1]);
+    expect(names.every(Boolean)).toBe(true);
+    expect(new Set(names).size).toBe(widgets.length);
+    expect(widgets.filter((object) => object.includes("/FT /Tx"))).toHaveLength(5);
+    expect(widgets.filter((object) => object.includes("/FT /Btn"))).toHaveLength(1);
+    expect(issues.filter(({message}) => /missing.*field|outside the page|edge/i.test(message))).toEqual([]);
+  });
+
+  it("contains differently shaped art without clipping or oversized headings", async () => {
+    const titles = ["A short chapter", "Creating a Sustainable Dating and Parenting Schedule", title, "A chapter without artwork"];
+    const images = [png(640,360), png(480,320), png(320,480), null];
+    const {doc,issues} = await checkPdf(book, titles.map((title,i)=>({title,image_url:images[i] ?? null,content:"A readable introduction.\n\n## Worksheet: Reflection\n\n> Field: Describe your next steps."})));
+    expect(issues.filter(({message}) => /edge|outside the page|blank/.test(message))).toEqual([]);
+    expect(issues.some(({message}) => /Portrait chapter artwork/.test(message))).toBe(true);
+    expect(issues.some(({message}) => /missing its chapter artwork/.test(message))).toBe(true);
+    expect(doc.output()).toContain("Creating a Sustainable Dating");
+    expect(doc.output()).toContain("and Parenting Schedule");
+  });
+});
